@@ -9,7 +9,9 @@ import {
 } from "../src/backend/settings-store";
 import { buildGenerationMetricsPayload } from "../src/backend/generation-metrics";
 import { registerBackend } from "../src/backend";
+import { setup } from "../src/frontend";
 import { InputToolbarController } from "../src/frontend/input-toolbar";
+import { installMobileFocusGuard } from "../src/frontend/mobile-focus-guard";
 import { PillMetricsController } from "../src/frontend/pill-metrics";
 import {
   formatRecoverySnippet,
@@ -25,6 +27,7 @@ import type {
   ExtensionBootstrapView,
   GuidedActionId,
   GuidedGenerationsSettings,
+  ListConnectionModelsResult,
   RecoveryEntry,
 } from "../src/shared/types";
 
@@ -272,10 +275,7 @@ describe("InputToolbarController DOM behavior", () => {
     const savedSettings: GuidedGenerationsSettings[] = [];
     const switchCallbacks: Array<(checked: boolean) => void> = [];
     const selectHandlers: Array<{ ariaLabel?: string; onChange?: (val: string) => void }> = [];
-    const modelComboboxes: Array<{
-      options: { connection?: { kind: string; id?: string }; placeholder?: string; onChange?: (val: string) => void };
-      updates: Array<{ connection?: { kind: string; id?: string }; placeholder?: string }>;
-    }> = [];
+    let modelComboboxCallCount = 0;
 
     const resolveTarget = (target: string | Element) =>
       typeof target === "string" ? document.querySelector(target)! : target;
@@ -314,23 +314,13 @@ describe("InputToolbarController DOM behavior", () => {
           selectHandlers.push({ ariaLabel: opts.ariaLabel, onChange: opts.onChange });
           return { componentId: "sel", element: el as HTMLElement, update: () => {}, destroy: () => {}, getValue: () => "" };
         },
-        mountModelCombobox: (
-          target: string | Element,
-          opts: { connection?: { kind: string; id?: string }; placeholder?: string; onChange?: (v: string) => void },
-        ) => {
+        mountModelCombobox: (target: string | Element) => {
+          modelComboboxCallCount += 1;
           const el = resolveTarget(target);
-          mountedTargets.push(el);
-          const entry = {
-            options: opts,
-            updates: [] as Array<{ connection?: { kind: string; id?: string }; placeholder?: string }>,
-          };
-          modelComboboxes.push(entry);
           return {
             componentId: "mc",
             element: el as HTMLElement,
-            update: (patch: { connection?: { kind: string; id?: string }; placeholder?: string }) => {
-              entry.updates.push(patch);
-            },
+            update: () => {},
             destroy: () => {},
             getValue: () => "",
             refresh: () => {},
@@ -374,11 +364,13 @@ describe("InputToolbarController DOM behavior", () => {
 
     drawer.render(view);
 
-    // Model combobox is mounted for each action + Guided Scene with initial placeholder from active connection,
-    // deferring connection binding while the card is collapsed.
-    expect(modelComboboxes).toHaveLength(6);
-    expect(modelComboboxes[0]!.options.connection).toBeUndefined();
-    expect(modelComboboxes[0]!.options.placeholder).toBe("Use connection model (gpt-4o)");
+    // Searchable pickers are mounted for each action + Guided Scene Connection Profile, Model, and Preset (0 mountModelCombobox calls).
+    expect(modelComboboxCallCount).toBe(0);
+    const modelTriggers = Array.from(
+      tabRoot.querySelectorAll<HTMLButtonElement>('button.gg-picker-trigger[aria-label$=" Model"]'),
+    );
+    expect(modelTriggers).toHaveLength(6);
+    expect(modelTriggers[0]!.textContent).toBe("Use connection model (gpt-4o)");
 
     // Every mounted component target must be attached inside tabRoot immediately (never detached).
     expect(mountedTargets.length).toBeGreaterThan(10);
@@ -394,26 +386,17 @@ describe("InputToolbarController DOM behavior", () => {
     }
     headers[1]!.click();
     expect(headers[1]!.getAttribute("aria-expanded")).toBe("true");
-    expect(modelComboboxes[0]!.updates).toEqual([
-      {
-        connection: { kind: "llm" },
-      },
-    ]);
 
-    // Switching API Connection Profile while expanded updates the Model combobox connection binding & placeholder.
-    const firstConnSelect = selectHandlers.find(
-      (s) => s.ariaLabel === "Guided Response API Connection Profile",
+    // Switching API Connection Profile while expanded updates the Model picker placeholder.
+    const firstConnTrigger = tabRoot.querySelector<HTMLButtonElement>(
+      'button.gg-picker-trigger[aria-label="Guided Response API Connection Profile"]',
     )!;
-    firstConnSelect.onChange?.("c2");
-    expect(modelComboboxes[0]!.updates).toEqual([
-      {
-        connection: { kind: "llm" },
-      },
-      {
-        connection: { kind: "llm", id: "c2" },
-        placeholder: "Leave blank for connection model",
-      },
-    ]);
+    firstConnTrigger.click();
+    const connOptionC2 = document.body.querySelector<HTMLElement>(
+      '.gg-picker-popover [role="option"][data-value="c2"]',
+    )!;
+    connOptionC2.click();
+    expect(modelTriggers[0]!.textContent).toBe("Leave blank for connection model");
 
     // Switching Bar Placement and moving a button in Toolbar Position & Order persists updates.
     const layoutPlacementSelect = selectHandlers.find(
@@ -2196,15 +2179,9 @@ describe("InputToolbarController DOM behavior", () => {
     }
   });
 
-  test("SettingsDrawerController defers mountModelCombobox connection binding on collapsed cards and binds on expand, plus PillMetricsController & StreamingIndicatorController event guards", async () => {
+  test("SettingsDrawerController defers onListConnectionModels on collapsed cards and lazily fetches on expand, picker open, and refresh, plus PillMetricsController & StreamingIndicatorController event guards", async () => {
     const tabRoot = document.createElement("div");
     document.body.append(tabRoot);
-
-    const selectHandlers: Array<{ ariaLabel?: string; onChange?: (val: string) => void }> = [];
-    const modelComboboxes: Array<{
-      options: { connection?: { kind: string; id?: string }; placeholder?: string };
-      updates: Array<{ connection?: { kind: string; id?: string }; placeholder?: string }>;
-    }> = [];
 
     const resolveTarget = (target: string | Element) =>
       typeof target === "string" ? document.querySelector(target)! : target;
@@ -2230,31 +2207,9 @@ describe("InputToolbarController DOM behavior", () => {
           const el = resolveTarget(target);
           return { componentId: "sw", element: el as HTMLElement, update: () => {}, destroy: () => {}, getValue: () => true };
         },
-        mountSelect: (target: string | Element, opts: { ariaLabel?: string; onChange?: (v: string) => void }) => {
+        mountSelect: (target: string | Element) => {
           const el = resolveTarget(target);
-          selectHandlers.push({ ariaLabel: opts.ariaLabel, onChange: opts.onChange });
           return { componentId: "sel", element: el as HTMLElement, update: () => {}, destroy: () => {}, getValue: () => "" };
-        },
-        mountModelCombobox: (
-          target: string | Element,
-          opts: { connection?: { kind: string; id?: string }; placeholder?: string },
-        ) => {
-          const el = resolveTarget(target);
-          const entry = {
-            options: opts,
-            updates: [] as Array<{ connection?: { kind: string; id?: string }; placeholder?: string }>,
-          };
-          modelComboboxes.push(entry);
-          return {
-            componentId: "mc",
-            element: el as HTMLElement,
-            update: (patch: { connection?: { kind: string; id?: string }; placeholder?: string }) => {
-              entry.updates.push(patch);
-            },
-            destroy: () => {},
-            getValue: () => "",
-            refresh: () => {},
-          };
         },
         mountTextArea: (target: string | Element) => {
           const el = resolveTarget(target);
@@ -2263,6 +2218,7 @@ describe("InputToolbarController DOM behavior", () => {
       },
     } as unknown as SpindleFrontendContext;
 
+    const listModelCalls: Array<{ connectionId: string | null; forceRefresh?: boolean }> = [];
     let latestSettings = createDefaultSettings();
     const drawer = new SettingsDrawerController(fakeCtx, {
       onRefresh: () => {},
@@ -2271,6 +2227,22 @@ describe("InputToolbarController DOM behavior", () => {
       },
       onRestoreEntry: () => {},
       onClearRecovery: async () => {},
+      onListConnectionModels: async (connectionId, options): Promise<ListConnectionModelsResult> => {
+        listModelCalls.push({ connectionId, forceRefresh: options?.forceRefresh });
+        if (connectionId === "c2") {
+          return {
+            supported: true,
+            models: [{ id: "claude-sonnet-4", label: "Claude Sonnet 4" }],
+          };
+        }
+        return {
+          supported: true,
+          models: [
+            { id: "gpt-4o", label: "GPT-4o" },
+            { id: "gpt-4.1-mini" },
+          ],
+        };
+      },
     });
 
     try {
@@ -2296,52 +2268,84 @@ describe("InputToolbarController DOM behavior", () => {
 
       drawer.render(view);
 
-      // All 5 action cards + Guided Scene Settings card start collapsed -> all 6 mountModelCombobox calls receive connection: undefined
-      expect(modelComboboxes).toHaveLength(6);
-      for (const mc of modelComboboxes) {
-        expect(mc.options.connection).toBeUndefined();
-        expect(mc.updates).toEqual([]);
-      }
+      // All 5 action cards + Guided Scene Settings card start collapsed -> ZERO onListConnectionModels calls on render()
+      expect(listModelCalls).toEqual([]);
 
       const headers = Array.from(tabRoot.querySelectorAll<HTMLButtonElement>(".gg-card-header"));
-      // Expand Guided Response (headers[1]) -> binds default active connection { kind: "llm" }
+      // Expand Guided Response (headers[1]) -> lazily fetches models for default/active connection (null)
       headers[1]!.click();
-      expect(modelComboboxes[0]!.updates).toEqual([{ connection: { kind: "llm" } }]);
-      // Other 5 comboboxes remain unbound
-      for (let i = 1; i < 6; i += 1) {
-        expect(modelComboboxes[i]!.updates).toEqual([]);
-      }
+      await new Promise((r) => setTimeout(r, 0));
+      expect(listModelCalls).toEqual([{ connectionId: null, forceRefresh: undefined }]);
 
-      // Collapsing and re-expanding Guided Response does not fire duplicate connection updates
-      headers[1]!.click();
-      headers[1]!.click();
-      expect(modelComboboxes[0]!.updates).toEqual([{ connection: { kind: "llm" } }]);
-
-      // Changing connectionId on a still-collapsed card (Guided Swipe, index 3) updates only placeholder until expanded
-      const swipeConnSelect = selectHandlers.find(
-        (s) => s.ariaLabel === "Guided Swipe API Connection Profile",
+      // Verify fetched models appear in Guided Response Model picker after top blank option
+      const responseModelTrigger = tabRoot.querySelector<HTMLButtonElement>(
+        'button.gg-picker-trigger[aria-label="Guided Response Model"]',
       )!;
-      swipeConnSelect.onChange?.("c2");
-      expect(modelComboboxes[3]!.updates).toEqual([
-        { placeholder: "Use connection model (claude-sonnet)" },
-      ]);
-      // Expanding Guided Swipe (headers[4]) now binds { kind: "llm", id: "c2" }
+      responseModelTrigger.click();
+      const optionValues = Array.from(
+        document.body.querySelectorAll<HTMLElement>('.gg-picker-popover [role="option"]'),
+      ).map((el) => el.getAttribute("data-value"));
+      expect(optionValues).toEqual(["", "gpt-4o", "gpt-4.1-mini"]);
+      responseModelTrigger.click();
+
+      // Collapsing and re-expanding Guided Response does not fire duplicate model fetches
+      headers[1]!.click();
+      headers[1]!.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(listModelCalls).toHaveLength(1);
+
+      // Changing connectionId on a still-collapsed card (Guided Swipe) updates placeholder without fetching until expanded
+      const swipeConnTrigger = tabRoot.querySelector<HTMLButtonElement>(
+        'button.gg-picker-trigger[aria-label="Guided Swipe API Connection Profile"]',
+      )!;
+      swipeConnTrigger.click();
+      document.body
+        .querySelector<HTMLElement>('.gg-picker-popover [role="option"][data-value="c2"]')!
+        .click();
+      const swipeModelTrigger = tabRoot.querySelector<HTMLButtonElement>(
+        'button.gg-picker-trigger[aria-label="Guided Swipe Model"]',
+      )!;
+      expect(swipeModelTrigger.textContent).toBe("Use connection model (claude-sonnet)");
+      expect(listModelCalls).toHaveLength(1);
+
+      // Expanding Guided Swipe (headers[4]) now lazily fetches models for "c2"
       headers[4]!.click();
-      expect(modelComboboxes[3]!.updates).toEqual([
-        { placeholder: "Use connection model (claude-sonnet)" },
-        { connection: { kind: "llm", id: "c2" } },
+      await new Promise((r) => setTimeout(r, 0));
+      expect(listModelCalls).toEqual([
+        { connectionId: null, forceRefresh: undefined },
+        { connectionId: "c2", forceRefresh: undefined },
       ]);
 
-      // Re-rendering drawer while Guided Response and Guided Swipe are expanded passes connection at mount time for those two only
-      modelComboboxes.length = 0;
+      // Clicking Refresh button on Guided Swipe Model triggers forceRefresh: true
+      const swipeRefreshBtn = swipeModelTrigger
+        .closest(".gg-picker-row")!
+        .querySelector<HTMLButtonElement>(".gg-picker-refresh-btn")!;
+      swipeRefreshBtn.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(listModelCalls).toEqual([
+        { connectionId: null, forceRefresh: undefined },
+        { connectionId: "c2", forceRefresh: undefined },
+        { connectionId: "c2", forceRefresh: true },
+      ]);
+
+      // Opening Model picker on a still-collapsed card (Guided Continue) lazily fetches for its connection ("c2")
+      const continueModelTrigger = tabRoot.querySelector<HTMLButtonElement>(
+        'button.gg-picker-trigger[aria-label="Guided Continue Model"]',
+      )!;
+      continueModelTrigger.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(listModelCalls).toHaveLength(4);
+      expect(listModelCalls[3]).toEqual({ connectionId: "c2", forceRefresh: undefined });
+      continueModelTrigger.click();
+
+      // Re-rendering drawer while Guided Response and Guided Swipe are expanded fetches ONLY for those two expanded cards
+      listModelCalls.length = 0;
       drawer.render({ ...view, settings: latestSettings }, { force: true });
-      expect(modelComboboxes).toHaveLength(6);
-      expect(modelComboboxes[0]!.options.connection).toEqual({ kind: "llm" });
-      expect(modelComboboxes[1]!.options.connection).toBeUndefined();
-      expect(modelComboboxes[2]!.options.connection).toBeUndefined();
-      expect(modelComboboxes[3]!.options.connection).toEqual({ kind: "llm", id: "c2" });
-      expect(modelComboboxes[4]!.options.connection).toBeUndefined();
-      expect(modelComboboxes[5]!.options.connection).toBeUndefined();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(listModelCalls).toEqual([
+        { connectionId: null, forceRefresh: undefined },
+        { connectionId: "c2", forceRefresh: undefined },
+      ]);
     } finally {
       drawer.destroy();
       tabRoot.remove();
@@ -2653,6 +2657,437 @@ describe("InputToolbarController DOM behavior", () => {
     } finally {
       drawer.destroy();
       tabRoot.remove();
+    }
+  });
+
+  test("searchable pickers: never auto-focus search on open, tap/click focuses search and filters live, and Model picker commits custom model ID", async () => {
+    const Win = document.defaultView!;
+    const tabRoot = document.createElement("div");
+    document.body.append(tabRoot);
+
+    const savedSettings: GuidedGenerationsSettings[] = [];
+    const resolveTarget = (target: string | Element) =>
+      typeof target === "string" ? document.querySelector(target)! : target;
+
+    const fakeCtx = {
+      connections: {
+        getActive: () => ({ activeProfileId: "c1", provider: "openai", model: "gpt-4o" }),
+      },
+      ui: {
+        registerDrawerTab: () => ({
+          root: tabRoot,
+          tabId: "gg-picker-behavior-tab",
+          setTitle: () => {},
+          setShortName: () => {},
+          setBadge: () => {},
+          activate: () => {},
+          destroy: () => {},
+          onActivate: () => () => {},
+        }),
+      },
+      components: {
+        mountSelect: (target: string | Element) => ({
+          componentId: "sel",
+          element: resolveTarget(target) as HTMLElement,
+          update: () => {},
+          destroy: () => {},
+          getValue: () => "",
+        }),
+        mountTextArea: (target: string | Element) => ({
+          componentId: "ta",
+          element: resolveTarget(target) as HTMLElement,
+          update: () => {},
+          destroy: () => {},
+          getValue: () => "",
+        }),
+      },
+    } as unknown as SpindleFrontendContext;
+
+    const drawer = new SettingsDrawerController(fakeCtx, {
+      onRefresh: () => {},
+      onSaveSettings: async (next) => {
+        savedSettings.push(next);
+      },
+      onRestoreEntry: () => {},
+      onClearRecovery: async () => {},
+      onListConnectionModels: async () => ({
+        supported: true,
+        models: [
+          { id: "gpt-4o", label: "GPT-4o" },
+          { id: "claude-3.7-sonnet", label: "Claude 3.7 Sonnet" },
+          { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" },
+        ],
+      }),
+    });
+
+    try {
+      const connections = Array.from({ length: 9 }, (_, i) => ({
+        id: `c${i + 1}`,
+        name: `Connection ${i + 1}`,
+        provider: i === 4 ? "anthropic" : "openai",
+        model: `model-${i + 1}`,
+        isDefault: i === 0,
+      }));
+      const presets = Array.from({ length: 9 }, (_, i) => ({
+        id: `p${i + 1}`,
+        name: `Preset ${i + 1}`,
+      }));
+      drawer.render({
+        settings: createDefaultSettings(),
+        connections,
+        presets,
+        recovery: [],
+        activeRun: null,
+        permissions: {
+          generation: true,
+          chats: true,
+          chat_mutation: true,
+          presets: true,
+          regex_scripts: true,
+          interceptor: true,
+        },
+      });
+
+      // Expand Guided Response card
+      const headers = Array.from(tabRoot.querySelectorAll<HTMLButtonElement>(".gg-card-header"));
+      headers[1]!.click();
+      await new Promise((r) => setTimeout(r, 0));
+
+      // 1. Opening Connection Profile, Model, and Preset pickers does NOT focus .gg-picker-search-input
+      for (const ariaLabel of [
+        "Guided Response API Connection Profile",
+        "Guided Response Model",
+        "Guided Response Preset",
+      ]) {
+        const trigger = tabRoot.querySelector<HTMLButtonElement>(
+          `button.gg-picker-trigger[aria-label="${ariaLabel}"]`,
+        )!;
+        trigger.click();
+        const popover = document.body.querySelector(".gg-picker-popover")!;
+        expect(popover).not.toBeNull();
+        const searchInput = popover.querySelector<HTMLInputElement>(".gg-picker-search-input")!;
+        expect(searchInput).not.toBeNull();
+        expect(document.activeElement).not.toBe(searchInput);
+        const activeRole = document.activeElement?.getAttribute("role");
+        expect(activeRole === "option" || activeRole === "listbox").toBe(true);
+        // Close via trigger click
+        trigger.click();
+        expect(document.body.querySelector(".gg-picker-popover")).toBeNull();
+      }
+
+      // 2. Tapping/clicking .gg-picker-search-input focuses it and filters options live
+      const connTrigger = tabRoot.querySelector<HTMLButtonElement>(
+        'button.gg-picker-trigger[aria-label="Guided Response API Connection Profile"]',
+      )!;
+      connTrigger.click();
+      const connSearch = document.body.querySelector<HTMLInputElement>(
+        ".gg-picker-popover .gg-picker-search-input",
+      )!;
+      // Simulate single-finger touch tap via TouchEvent-like properties
+      const tapTouch = { identifier: 1, clientX: 20, clientY: 20 };
+      const ts = new Win.Event("touchstart", { bubbles: true, cancelable: true }) as TouchEvent;
+      Object.defineProperty(ts, "touches", { value: [tapTouch] });
+      const te = new Win.Event("touchend", { bubbles: true, cancelable: true }) as TouchEvent;
+      Object.defineProperty(te, "touches", { value: [] });
+      Object.defineProperty(te, "changedTouches", { value: [tapTouch] });
+      connSearch.dispatchEvent(ts);
+      connSearch.dispatchEvent(te);
+      expect(te.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(connSearch);
+
+      connSearch.value = "Connection 7";
+      connSearch.dispatchEvent(new Win.Event("input", { bubbles: true }));
+      const filteredConnOpts = Array.from(
+        document.body.querySelectorAll<HTMLElement>('.gg-picker-popover [role="option"]'),
+      ).map((el) => el.getAttribute("data-value"));
+      expect(filteredConnOpts).toEqual(["c7"]);
+      connTrigger.click();
+
+      // 3. Typing a custom model ID in the Model picker shows and commits the custom model option
+      const modelTrigger = tabRoot.querySelector<HTMLButtonElement>(
+        'button.gg-picker-trigger[aria-label="Guided Response Model"]',
+      )!;
+      modelTrigger.click();
+      const modelSearch = document.body.querySelector<HTMLInputElement>(
+        ".gg-picker-popover .gg-picker-search-input",
+      )!;
+      modelSearch.focus();
+      modelSearch.value = "custom/my-finetune-v1";
+      modelSearch.dispatchEvent(new Win.Event("input", { bubbles: true }));
+
+      const customOption = document.body.querySelector<HTMLElement>(
+        '.gg-picker-popover [role="option"][data-gg-picker-custom="true"]',
+      )!;
+      expect(customOption).not.toBeNull();
+      expect(customOption.getAttribute("data-value")).toBe("custom/my-finetune-v1");
+      customOption.click();
+
+      expect(document.body.querySelector(".gg-picker-popover")).toBeNull();
+      expect(modelTrigger.textContent).toBe("custom/my-finetune-v1");
+      expect(savedSettings.at(-1)!.actions.guided_response.model).toBe("custom/my-finetune-v1");
+    } finally {
+      drawer.destroy();
+      tabRoot.remove();
+    }
+  });
+
+  test("installMobileFocusGuard handles tap-to-focus, drag slop, outer scroll reset, and keyboard inset CSS variable", () => {
+    const Win = document.defaultView!;
+    const outerPanel = document.createElement("div");
+    outerPanel.className = "panelContent";
+    outerPanel.scrollTop = 120;
+
+    const root = document.createElement("div");
+    const scrollContainer = document.createElement("div");
+    const input = document.createElement("input");
+    input.type = "text";
+    const textarea = document.createElement("textarea");
+    scrollContainer.append(input, textarea);
+    root.append(scrollContainer);
+    outerPanel.append(root);
+    document.body.append(outerPanel);
+
+    const kbStateRef: {
+      listener: ((state: { visible: boolean; insetBottom: number }) => void) | null;
+    } = { listener: null };
+    const focusCalls: Array<{ target: Element; options: unknown }> = [];
+    for (const field of [input, textarea]) {
+      const origFocus = field.focus.bind(field);
+      field.focus = ((opts?: FocusOptions) => {
+        focusCalls.push({ target: field, options: opts });
+        origFocus(opts);
+      }) as typeof field.focus;
+    }
+
+    const cleanup = installMobileFocusGuard({
+      root,
+      scrollContainer,
+      outerScrollParent: outerPanel,
+      keyboardEvents: {
+        getKeyboardState: () => ({ visible: false, insetBottom: 0 }),
+        onKeyboardChange: (cb) => {
+          kbStateRef.listener = cb;
+          return () => {
+            kbStateRef.listener = null;
+          };
+        },
+      },
+    });
+
+    const makeTouchEvent = (
+      type: string,
+      touches: Array<{ identifier: number; clientX: number; clientY: number }>,
+      changedTouches: Array<{ identifier: number; clientX: number; clientY: number }> = touches,
+    ): TouchEvent => {
+      const ev = new Win.Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
+      Object.defineProperty(ev, "touches", { value: touches });
+      Object.defineProperty(ev, "changedTouches", { value: changedTouches });
+      return ev;
+    };
+
+    try {
+      // 1. Single-finger tap on unfocused <input> calls preventDefault() and focuses with { preventScroll: true }
+      input.dispatchEvent(makeTouchEvent("touchstart", [{ identifier: 1, clientX: 40, clientY: 50 }]));
+      const inputTapEnd = makeTouchEvent("touchend", [], [{ identifier: 1, clientX: 43, clientY: 54 }]);
+      input.dispatchEvent(inputTapEnd);
+      expect(inputTapEnd.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(input);
+      expect(focusCalls.at(-1)).toEqual({ target: input, options: { preventScroll: true } });
+
+      // 2. Drag >10px on unfocused <textarea> does NOT preventDefault() or focus
+      textarea.dispatchEvent(makeTouchEvent("touchstart", [{ identifier: 2, clientX: 40, clientY: 50 }]));
+      textarea.dispatchEvent(makeTouchEvent("touchmove", [{ identifier: 2, clientX: 40, clientY: 66 }]));
+      const dragEnd = makeTouchEvent("touchend", [], [{ identifier: 2, clientX: 40, clientY: 66 }]);
+      textarea.dispatchEvent(dragEnd);
+      expect(dragEnd.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(input);
+
+      // 3. Single-finger tap on unfocused <textarea> focuses without scroll
+      textarea.dispatchEvent(makeTouchEvent("touchstart", [{ identifier: 3, clientX: 10, clientY: 10 }]));
+      const taTapEnd = makeTouchEvent("touchend", [], [{ identifier: 3, clientX: 12, clientY: 12 }]);
+      textarea.dispatchEvent(taTapEnd);
+      expect(taTapEnd.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(textarea);
+      expect(focusCalls.at(-1)).toEqual({ target: textarea, options: { preventScroll: true } });
+
+      // 4. Outer .panelContent scrollTop is reset to 0 on focusin
+      outerPanel.scrollTop = 120;
+      textarea.dispatchEvent(new Win.FocusEvent("focusin", { bubbles: true }));
+      expect(outerPanel.scrollTop).toBe(0);
+
+      // 5. --gg-keyboard-inset-bottom is >0px when keyboard is visible normally, and 0px under html[data-pwa][data-resizes-content]
+      kbStateRef.listener?.({ visible: true, insetBottom: 280 });
+      expect(root.style.getPropertyValue("--gg-keyboard-inset-bottom")).toBe("280px");
+
+      document.documentElement.setAttribute("data-pwa", "true");
+      document.documentElement.setAttribute("data-resizes-content", "true");
+      kbStateRef.listener?.({ visible: true, insetBottom: 280 });
+      expect(root.style.getPropertyValue("--gg-keyboard-inset-bottom")).toBe("0px");
+
+      document.documentElement.removeAttribute("data-pwa");
+      document.documentElement.removeAttribute("data-resizes-content");
+      kbStateRef.listener?.({ visible: true, insetBottom: 280 });
+      expect(root.style.getPropertyValue("--gg-keyboard-inset-bottom")).toBe("280px");
+    } finally {
+      document.documentElement.removeAttribute("data-pwa");
+      document.documentElement.removeAttribute("data-resizes-content");
+      cleanup();
+      outerPanel.remove();
+    }
+  });
+
+  test("frontend setup() wires list_connection_models RPC with per-key caching, in-flight deduplication, forceRefresh, and cache invalidation on drawer Refresh", async () => {
+    const tabRoot = document.createElement("div");
+    const actionsMount = document.createElement("span");
+    document.body.append(tabRoot, actionsMount);
+
+    const sentRpcs: Array<{ requestId: string; action: string; input?: unknown }> = [];
+    let backendHandler: ((payload: unknown) => void) | null = null;
+    const bootstrapView: ExtensionBootstrapView = {
+      settings: createDefaultSettings(),
+      connections: [
+        { id: "c1", name: "Main", provider: "openai", model: "gpt-4o", isDefault: true },
+        { id: "c2", name: "Anthropic", provider: "anthropic", model: "claude-sonnet", isDefault: false },
+      ],
+      presets: [{ id: "p1", name: "Default Preset" }],
+      recovery: [],
+      activeRun: null,
+      permissions: {
+        generation: true,
+        chats: true,
+        chat_mutation: true,
+        presets: true,
+        regex_scripts: true,
+        interceptor: true,
+      },
+    };
+
+    const ctx = {
+      getActiveChat: () => ({ chatId: "chat-1", characterId: null }),
+      connections: {
+        getActive: () => ({ activeProfileId: "c1", provider: "openai", model: "gpt-4o" }),
+      },
+      composer: {
+        getState: () => ({ mounted: true, chatId: "chat-1", text: "" }),
+        setText: () => {},
+        focus: () => {},
+      },
+      events: {
+        on: () => () => {},
+      },
+      dom: {
+        addStyle: () => () => {},
+      },
+      ui: {
+        mount: () => actionsMount,
+        registerDrawerTab: () => ({
+          root: tabRoot,
+          tabId: "gg-rpc-models-tab",
+          setTitle: () => {},
+          setShortName: () => {},
+          setBadge: () => {},
+          activate: () => {},
+          destroy: () => {},
+          onActivate: () => () => {},
+        }),
+      },
+      components: {
+        mountSelect: (target: string | Element) => ({
+          componentId: "sel",
+          element: (typeof target === "string" ? document.querySelector(target)! : target) as HTMLElement,
+          update: () => {},
+          destroy: () => {},
+          getValue: () => "",
+        }),
+        mountTextArea: (target: string | Element) => ({
+          componentId: "ta",
+          element: (typeof target === "string" ? document.querySelector(target)! : target) as HTMLElement,
+          update: () => {},
+          destroy: () => {},
+          getValue: () => "",
+        }),
+      },
+      ready: () => {},
+      sendToBackend: (payload: unknown) => {
+        const msg = payload as { requestId: string; action: string; input?: unknown };
+        sentRpcs.push(msg);
+      },
+      onBackendMessage: (cb: (payload: unknown) => void) => {
+        backendHandler = cb;
+        return () => {
+          backendHandler = null;
+        };
+      },
+    } as unknown as SpindleFrontendContext;
+
+    const replyRpc = (req: { requestId: string }, result: unknown) => {
+      backendHandler?.({ type: "gg:reply", requestId: req.requestId, result });
+    };
+
+    const teardown = setup(ctx);
+    try {
+      const bootReq = sentRpcs.find((r) => r.action === "get_bootstrap")!;
+      replyRpc(bootReq, bootstrapView);
+      await new Promise((r) => setTimeout(r, 0));
+
+      // Collapsed cards made zero list_connection_models RPCs
+      expect(sentRpcs.filter((r) => r.action === "list_connection_models")).toHaveLength(0);
+
+      // Expand two cards (Guided Response & Guided Continue) both using default connection (null -> active "c1"):
+      // concurrent requests for same resolved key must deduplicate into ONE RPC
+      const headers = Array.from(tabRoot.querySelectorAll<HTMLButtonElement>(".gg-card-header"));
+      headers[1]!.click();
+      headers[2]!.click();
+
+      const modelRpcs1 = sentRpcs.filter((r) => r.action === "list_connection_models");
+      expect(modelRpcs1).toHaveLength(1);
+      expect(modelRpcs1[0]!.input).toEqual({ connectionId: null, activeConnectionId: "c1" });
+
+      replyRpc(modelRpcs1[0]!, {
+        supported: true,
+        models: [{ id: "gpt-4o", label: "GPT-4o" }],
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      // Expanding a third card (Guided Regenerate) with the same resolved key hits the cache (still 1 RPC)
+      headers[3]!.click();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(sentRpcs.filter((r) => r.action === "list_connection_models")).toHaveLength(1);
+
+      // Clicking Refresh Models on Guided Response bypasses cache (forceRefresh: true)
+      const responseRefreshBtn = tabRoot
+        .querySelector('button.gg-picker-trigger[aria-label="Guided Response Model"]')!
+        .closest(".gg-picker-row")!
+        .querySelector<HTMLButtonElement>(".gg-picker-refresh-btn")!;
+      responseRefreshBtn.click();
+      const modelRpcs2 = sentRpcs.filter((r) => r.action === "list_connection_models");
+      expect(modelRpcs2).toHaveLength(2);
+      replyRpc(modelRpcs2[1]!, {
+        supported: true,
+        models: [{ id: "gpt-4.1", label: "GPT-4.1" }],
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      // Clicking drawer Refresh clears the cache and re-fetches on re-render for expanded cards
+      const drawerRefreshBtn = tabRoot.querySelector<HTMLButtonElement>(
+        'button[data-gg-focus-key="refresh"]',
+      )!;
+      drawerRefreshBtn.click();
+      const refreshBootReq = sentRpcs.filter((r) => r.action === "get_bootstrap").at(-1)!;
+      replyRpc(refreshBootReq, bootstrapView);
+      await new Promise((r) => setTimeout(r, 0));
+
+      const modelRpcs3 = sentRpcs.filter((r) => r.action === "list_connection_models");
+      expect(modelRpcs3).toHaveLength(3);
+      replyRpc(modelRpcs3[2]!, {
+        supported: true,
+        models: [{ id: "gpt-4.1", label: "GPT-4.1" }],
+      });
+      await new Promise((r) => setTimeout(r, 0));
+    } finally {
+      teardown();
+      tabRoot.remove();
+      actionsMount.remove();
     }
   });
 });

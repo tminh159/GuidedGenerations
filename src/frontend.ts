@@ -13,6 +13,7 @@ import type {
   GuidedGenerationsSettings,
   GuidedSceneChatContext,
   GuidedSceneConfig,
+  ListConnectionModelsResult,
   PreviewSceneDraftInput,
   PreviewSceneDraftResult,
   RecoveryEntry,
@@ -238,6 +239,58 @@ export function setup(rawCtx: SpindleFrontendContext): () => void {
   let pendingFollowUpIncludeCatalogs = false;
   let lastChatSwitchKey: string | null = null;
   let chatSwitchResetQueued = false;
+  const connectionModelsCache = new Map<string, ListConnectionModelsResult>();
+  const inFlightConnectionModels = new Map<string, Promise<ListConnectionModelsResult>>();
+  let connectionModelsCacheGeneration = 0;
+
+  function clearConnectionModelsCache(): void {
+    connectionModelsCacheGeneration += 1;
+    connectionModelsCache.clear();
+    inFlightConnectionModels.clear();
+  }
+
+  function listConnectionModels(
+    connectionId: string | null,
+    options?: { forceRefresh?: boolean },
+  ): Promise<ListConnectionModelsResult> {
+    if (destroyed) return Promise.reject(new Error("Extension unloaded."));
+    const activeConnectionId = safeGetActiveConnectionId();
+    const cacheKey = connectionId ?? activeConnectionId ?? "__default__";
+    if (!options?.forceRefresh) {
+      const cached = connectionModelsCache.get(cacheKey);
+      if (cached) {
+        return Promise.resolve(cached);
+      }
+      const existing = inFlightConnectionModels.get(cacheKey);
+      if (existing) {
+        return existing;
+      }
+    }
+
+    const gen = connectionModelsCacheGeneration;
+    const requestPromise = rpc<ListConnectionModelsResult>("list_connection_models", {
+      connectionId,
+      activeConnectionId,
+    })
+      .then((result) => {
+        if (
+          !destroyed &&
+          gen === connectionModelsCacheGeneration &&
+          inFlightConnectionModels.get(cacheKey) === requestPromise
+        ) {
+          connectionModelsCache.set(cacheKey, result);
+        }
+        return result;
+      })
+      .finally(() => {
+        if (inFlightConnectionModels.get(cacheKey) === requestPromise) {
+          inFlightConnectionModels.delete(cacheKey);
+        }
+      });
+
+    inFlightConnectionModels.set(cacheKey, requestPromise);
+    return requestPromise;
+  }
 
   function safeGetActiveChat(): { chatId: string | null; characterId?: string | null } {
     try {
@@ -1108,6 +1161,10 @@ export function setup(rawCtx: SpindleFrontendContext): () => void {
       return inFlightRefresh;
     }
 
+    if (options.includeCatalogs === true && !options.onlyIfChanged) {
+      clearConnectionModelsCache();
+    }
+
     let runPromise!: Promise<boolean>;
     runPromise = (async (): Promise<boolean> => {
       const myBootstrapSeq = ++bootstrapSeq;
@@ -1298,6 +1355,10 @@ export function setup(rawCtx: SpindleFrontendContext): () => void {
         const isInitialCatalogLoad = includeCatalogs && !catalogsLoaded;
         if (includeCatalogs) {
           catalogsLoaded = true;
+        }
+
+        if (prevView && !areJsonValuesEqual(prevView.connections, mergedNext.connections)) {
+          clearConnectionModelsCache();
         }
 
         const shouldDiffDrawer =
@@ -1815,11 +1876,14 @@ export function setup(rawCtx: SpindleFrontendContext): () => void {
     onRefresh: () => {
       if (destroyed) return;
       clearBanner();
+      clearConnectionModelsCache();
       void refresh({ includeCatalogs: true });
       if (drawer.isShowingGuidedScene()) {
         void loadSceneContext();
       }
     },
+    onListConnectionModels: (connectionId, options) =>
+      listConnectionModels(connectionId, options),
     onSaveSettings: async (nextSettings: GuidedGenerationsSettings, options) => {
       if (destroyed || !view) return;
       const rev = ++settingsRevision;
@@ -2337,6 +2401,7 @@ export function setup(rawCtx: SpindleFrontendContext): () => void {
   if (ctx.connections?.subscribe) {
     disposers.push(
       ctx.connections.subscribe(() => {
+        clearConnectionModelsCache();
         if (!destroyed && drawerMounted) {
           if (drawer.isTabConnected() || !catalogsLoaded) {
             void refresh({ onlyIfChanged: true, includeCatalogs: true });
@@ -2447,6 +2512,7 @@ export function setup(rawCtx: SpindleFrontendContext): () => void {
     armedScenesByChat.clear();
     chatStatusSeq.clear();
     pendingImpersonateDrafts.clear();
+    clearConnectionModelsCache();
     try {
       pillMetrics.destroy();
     } catch {}

@@ -252,7 +252,8 @@ export type RpcActionName =
   | "resume_scene"
   | "drop_next_turn"
   | "cancel_scene"
-  | "close_drawer";
+  | "close_drawer"
+  | "list_connection_models";
 
 export interface RpcRequestEnvelope {
   type: "gg:rpc";
@@ -376,6 +377,21 @@ export interface SceneChatActionInput {
 
 export interface CloseDrawerResult {
   closed: boolean;
+}
+
+export interface ListConnectionModelsInput {
+  connectionId?: string | null;
+  activeConnectionId?: string | null;
+}
+
+export interface ConnectionModelOption {
+  id: string;
+  label?: string;
+}
+
+export interface ListConnectionModelsResult {
+  models: ConnectionModelOption[];
+  supported: boolean;
 }
 
 export interface NativeGenerationMetrics {

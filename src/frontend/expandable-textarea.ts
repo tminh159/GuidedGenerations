@@ -4,6 +4,11 @@ import type {
   SpindleTextAreaHandle,
   SpindleTextAreaOptions,
 } from "lumiverse-spindle-types";
+import {
+  installMobileFocusGuard,
+  isCoarsePointer,
+  type KeyboardEventsLike,
+} from "./mobile-focus-guard";
 
 const MAXIMIZE2_ICON_SVG =
   '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
@@ -66,7 +71,10 @@ function formatTextStats(text: string): string {
   return `${chars} ${chars === 1 ? "char" : "chars"} · ${words} ${words === 1 ? "word" : "words"}`;
 }
 
-function createFallbackModal(title: string): SpindleModalHandle {
+function createFallbackModal(
+  title: string,
+  keyboardEvents?: KeyboardEventsLike,
+): SpindleModalHandle {
   const backdrop = document.createElement("div");
   backdrop.className = "gg-modal-backdrop";
   backdrop.setAttribute("role", "dialog");
@@ -96,6 +104,12 @@ function createFallbackModal(title: string): SpindleModalHandle {
   if (typeof document !== "undefined" && document.body) {
     document.body.append(backdrop);
   }
+
+  const cleanupFocusGuard = installMobileFocusGuard({
+    root: dialog,
+    scrollContainer: content,
+    keyboardEvents,
+  });
 
   let dismissed = false;
   const dismissListeners = new Set<() => void>();
@@ -130,6 +144,7 @@ function createFallbackModal(title: string): SpindleModalHandle {
   const dismiss = () => {
     if (dismissed) return;
     dismissed = true;
+    cleanupFocusGuard();
     if (typeof document !== "undefined") {
       document.removeEventListener("keydown", onKeyDown, true);
     }
@@ -346,7 +361,7 @@ export function mountExpandableTextArea(
   const openModal = () => {
     if (destroyed || currentDisabled) return;
     if (modalSession) {
-      modalSession.textarea.focus();
+      modalSession.textarea.focus({ preventScroll: true });
       return;
     }
 
@@ -363,7 +378,7 @@ export function mountExpandableTextArea(
             width: 860,
             maxHeight: 720,
           })
-        : createFallbackModal(options.expandTitle);
+        : createFallbackModal(options.expandTitle, ctx.ui?.events);
 
     const container = document.createElement("div");
     container.className = "gg-expanded-editor";
@@ -473,10 +488,10 @@ export function mountExpandableTextArea(
         }
         modalSession = null;
         options.onModalStateChange?.(false);
-        if (!destroyed && mountSlot.isConnected) {
+        if (!destroyed && mountSlot.isConnected && !isCoarsePointer()) {
           const inlineTa = findInlineTextarea();
           if (inlineTa && !inlineTa.disabled) {
-            inlineTa.focus();
+            inlineTa.focus({ preventScroll: true });
             if (lastSelectionStart !== null) {
               const start = Math.min(lastSelectionStart, inlineTa.value.length);
               const end =
@@ -509,7 +524,7 @@ export function mountExpandableTextArea(
     syncModalChrome();
     options.onModalStateChange?.(true);
 
-    modalTa.focus();
+    modalTa.focus({ preventScroll: true });
     if (lastSelectionStart !== null) {
       const start = Math.min(lastSelectionStart, modalTa.value.length);
       const end =

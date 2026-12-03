@@ -103,6 +103,7 @@ function createFrontendHarness(opts: HarnessOptions = {}) {
   let mountTextAreaCount = 0;
   let connectionsListCalls = 0;
   let mountedTextAreaDestroyCount = 0;
+  let mountedSelectDestroyCount = 0;
   let mountedComboboxDestroyCount = 0;
   let lastTextAreaOnChange: ((val: string) => void) | undefined;
   let lastComboboxOnChange: ((val: string) => void) | undefined;
@@ -208,7 +209,10 @@ function createFrontendHarness(opts: HarnessOptions = {}) {
           componentId: "sel",
           element: el as HTMLElement,
           update: () => {},
-          destroy: () => el.replaceChildren(),
+          destroy: () => {
+            mountedSelectDestroyCount += 1;
+            el.replaceChildren();
+          },
           getValue: () => "",
         };
       },
@@ -425,6 +429,7 @@ function createFrontendHarness(opts: HarnessOptions = {}) {
     getSetTextCalls: () => setTextCalls,
     getDestroyCounts: () => ({
       textArea: mountedTextAreaDestroyCount,
+      select: mountedSelectDestroyCount,
       combobox: mountedComboboxDestroyCount,
     }),
     getMountCounts: () => ({
@@ -3302,7 +3307,14 @@ describe("frontend orchestration and safety", () => {
       "Just-saved template",
     );
     expect(saved[saved.length - 1]!.actions.guided_response.applyRegex).toBe(false);
-    expect(tabRoot.textContent).toContain("Added Preset");
+    const presetTrigger = tabRoot.querySelector<HTMLButtonElement>(
+      'button.gg-picker-trigger[aria-label="Guided Response Preset"]',
+    )!;
+    expect(presetTrigger).not.toBeNull();
+    presetTrigger.click();
+    const presetPopover = document.body.querySelector(".gg-picker-popover");
+    expect(presetPopover?.textContent).toContain("Added Preset");
+    presetTrigger.click();
 
     const rebuiltTextarea = tabRoot.querySelector<HTMLTextAreaElement>(
       'textarea[aria-label="Guided Response Guidance Template"]',
@@ -4194,7 +4206,7 @@ describe("frontend orchestration and safety", () => {
       // Optimistic rebuild tore down components once
       const afterOptimistic = h.getDestroyCounts();
       expect(afterOptimistic.textArea).toBeGreaterThan(beforeCounts.textArea);
-      expect(afterOptimistic.combobox).toBeGreaterThan(beforeCounts.combobox);
+      expect(afterOptimistic.select).toBeGreaterThan(beforeCounts.select);
 
       // Resolve save_settings with the exact optimistic settings payload
       const saveReq = h.sentRpcs.filter((r) => r.action === "save_settings").at(-1)!;
@@ -4589,8 +4601,8 @@ describe("frontend orchestration and safety", () => {
 
       expect(h.getMountCounts()).toEqual({
         switch: 0,
-        select: 26,
-        combobox: 6,
+        select: 14,
+        combobox: 0,
         textArea: 9,
       });
       expect(h.tabRoot.querySelector(".gg-notice")?.textContent).toContain("Type guidance");
@@ -4670,8 +4682,8 @@ describe("frontend orchestration and safety", () => {
       await flushMicrotasks();
       expect(h1.getMountCounts()).toEqual({
         switch: 0,
-        select: 26,
-        combobox: 6,
+        select: 14,
+        combobox: 0,
         textArea: 9,
       });
     } finally {
@@ -4692,8 +4704,8 @@ describe("frontend orchestration and safety", () => {
       await flushMicrotasks();
       expect(h2.getMountCounts()).toEqual({
         switch: 0,
-        select: 26,
-        combobox: 6,
+        select: 14,
+        combobox: 0,
         textArea: 9,
       });
     } finally {
@@ -4749,8 +4761,8 @@ describe("frontend orchestration and safety", () => {
       expect(observerState.disconnectCalls).toBe(1);
       expect(h3.getMountCounts()).toEqual({
         switch: 0,
-        select: 26,
-        combobox: 6,
+        select: 14,
+        combobox: 0,
         textArea: 9,
       });
       const postDockReq = h3.sentRpcs.filter((r) => r.action === "get_bootstrap")[1]!;

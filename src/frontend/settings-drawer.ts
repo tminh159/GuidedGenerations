@@ -1,8 +1,6 @@
 import type {
-  SpindleConnectionRef,
   SpindleDrawerTabHandle,
   SpindleFrontendContext,
-  SpindleModelComboboxHandle,
   SpindleNumericInputHandle,
   SpindleSelectOption,
 } from "lumiverse-spindle-types";
@@ -37,6 +35,7 @@ import {
 import type {
   ActiveRunState,
   ArmedSceneState,
+  ConnectionModelOption,
   ConnectionOptionSummary,
   ExtensionBootstrapView,
   GuidanceInjectionRole,
@@ -46,6 +45,7 @@ import type {
   GuidedSceneChatContext,
   GuidedSceneConfig,
   GuidedSceneContextMode,
+  ListConnectionModelsResult,
   PresetOptionSummary,
   RecoveryEntry,
   SceneGuidancePosition,
@@ -61,8 +61,14 @@ import {
   DRAWER_TAB_ICON_SVG,
   TOOLBAR_ICONS,
 } from "./icons";
+import { installMobileFocusGuard } from "./mobile-focus-guard";
 import { formatRecoverySnippet } from "./recovery-store";
 import { GuidedScenePanel, type ScenePanelCallbacks } from "./scene-panel";
+import {
+  mountSearchablePicker,
+  type SearchablePickerHandle,
+  type SearchablePickerOption,
+} from "./searchable-picker";
 
 interface DestroyableHandle {
   destroy(): void;
@@ -81,6 +87,10 @@ export interface SettingsDrawerHandlers {
   onRestoreEntry(entry: RecoveryEntry): void;
   onClearRecovery(): Promise<void>;
   onActiveViewChange?(tab: DrawerNavTab, subTab: AdvancedSubTab): void;
+  onListConnectionModels?(
+    connectionId: string | null,
+    options?: { forceRefresh?: boolean },
+  ): Promise<ListConnectionModelsResult>;
   scene?: ScenePanelCallbacks;
 }
 
@@ -212,6 +222,8 @@ export class SettingsDrawerController {
   private noticeText = "";
   private noticeKind: "info" | "warn" | "error" = "info";
   private recoveryBusy = false;
+  private openPickerCount = 0;
+  private mobileFocusGuardCleanup: (() => void) | null = null;
   private destroyed = false;
   private readonly onFocusOut: (event: FocusEvent) => void;
   private readonly onPointerDownInDrawer: () => void;
@@ -519,7 +531,7 @@ export class SettingsDrawerController {
       const targetTab = topNavOrder[nextIdx]!;
       this.flushPendingSaves();
       this.setActiveTab(targetTab);
-      this.navButtons.get(targetTab)?.focus();
+      this.navButtons.get(targetTab)?.focus({ preventScroll: true });
     });
 
     const stickyNoticeSlot = document.createElement("div");
@@ -606,7 +618,7 @@ export class SettingsDrawerController {
       const targetSub = ADVANCED_SUB_TABS[nextIdx]!.id;
       this.flushPendingSaves();
       this.setActiveAdvancedSubTab(targetSub);
-      this.subNavButtons.get(targetSub)?.focus();
+      this.subNavButtons.get(targetSub)?.focus({ preventScroll: true });
     });
 
     const sceneSubView = document.createElement("div");
@@ -638,7 +650,17 @@ export class SettingsDrawerController {
     this.sceneWorkbenchHostEl = sceneWorkbenchHost;
     this.sceneSettingsHostEl = sceneSettingsHost;
 
+    if (this.mobileFocusGuardCleanup) {
+      this.mobileFocusGuardCleanup();
+      this.mobileFocusGuardCleanup = null;
+    }
     this.tab.root.replaceChildren(shell);
+    this.mobileFocusGuardCleanup = installMobileFocusGuard({
+      root: shell,
+      scrollContainer: bodyScroll,
+      outerScrollParent: this.tab.root.parentElement,
+      keyboardEvents: this.ctx.ui?.events,
+    });
     if (this.scenePanel) {
       this.sceneWorkbenchHostEl.replaceChildren(this.scenePanel.getElement());
     }
@@ -873,8 +895,21 @@ export class SettingsDrawerController {
     );
   }
 
+  private handlePickerOpenChange(open: boolean): void {
+    if (open) {
+      this.openPickerCount += 1;
+      return;
+    }
+    this.openPickerCount = Math.max(0, this.openPickerCount - 1);
+    if (this.openPickerCount === 0 && this.pendingView && !this.destroyed) {
+      queueMicrotask(() => {
+        this.flushPendingViewIfIdle();
+      });
+    }
+  }
+
   private isEditingDrawerInput(): boolean {
-    if (this.debounceTimers.size > 0) return true;
+    if (this.debounceTimers.size > 0 || this.openPickerCount > 0) return true;
     for (const ta of this.expandableTextAreas) {
       if (ta.isModalOpen()) return true;
     }
@@ -1112,7 +1147,7 @@ export class SettingsDrawerController {
           : fallback && !fallback.disabled
             ? fallback
             : null;
-      targetBtn?.focus();
+      targetBtn?.focus({ preventScroll: true });
       return;
     }
 
@@ -1132,7 +1167,7 @@ export class SettingsDrawerController {
         );
       }
       if (target && !(target as HTMLButtonElement).disabled) {
-        target.focus();
+        target.focus({ preventScroll: true });
       }
     }
   }
@@ -1423,20 +1458,177 @@ export class SettingsDrawerController {
     body.append(orderField.wrap, resetWrap);
   }
 
+  private mountProfileModelPresetPickers(options: {
+    body: HTMLElement;
+    sectionId: string;
+    labelPrefix: string;
+    connectionId: string | null;
+    model: string | null;
+    presetId: string | null;
+    connections: readonly ConnectionOptionSummary[];
+    connectionOptions: SearchablePickerOption[];
+    presetOptions: SearchablePickerOption[];
+    onChangeConnectionId: (connectionId: string | null) => void;
+    onChangeModel: (model: string | null) => void;
+    onChangePresetId: (presetId: string | null) => void;
+  }): { onSectionExpandedChanged: (expanded: boolean) => void } {
+    const activeConnectionId = getActiveConnectionId(this.ctx);
+    let currentConnectionId: string | null = options.connectionId;
+    let isExpanded = this.expandedSections.has(options.sectionId);
+    let modelsLoaded = false;
+    let modelsLoading = false;
+    let loadedModels: ConnectionModelOption[] = [];
+    let loadSeq = 0;
+    let sectionDisposed = false;
+    let modelPicker: SearchablePickerHandle | null = null;
+
+    const getPlaceholder = () =>
+      buildModelPlaceholder(
+        currentConnectionId,
+        options.connections,
+        activeConnectionId,
+      );
+
+    const fetchModels = async (fetchOpts?: { forceRefresh?: boolean }) => {
+      const listFn = this.handlers.onListConnectionModels;
+      if (!listFn || sectionDisposed || this.destroyed) return;
+      if (!fetchOpts?.forceRefresh && (modelsLoaded || modelsLoading)) return;
+      const mySeq = ++loadSeq;
+      const targetConnectionId = currentConnectionId;
+      modelsLoading = true;
+      modelPicker?.update({ loading: true });
+      try {
+        const res = await listFn(targetConnectionId, fetchOpts);
+        if (sectionDisposed || this.destroyed || mySeq !== loadSeq) return;
+        loadedModels = Array.isArray(res?.models) ? res.models : [];
+        modelsLoaded = true;
+        modelsLoading = false;
+        const placeholder = getPlaceholder();
+        modelPicker?.update({
+          loading: false,
+          placeholder,
+          options: buildModelPickerOptions(placeholder, loadedModels),
+        });
+      } catch {
+        if (sectionDisposed || this.destroyed || mySeq !== loadSeq) return;
+        loadedModels = [];
+        modelsLoaded = false;
+        modelsLoading = false;
+        const placeholder = getPlaceholder();
+        modelPicker?.update({
+          loading: false,
+          placeholder,
+          options: buildModelPickerOptions(placeholder, []),
+        });
+      }
+    };
+
+    this.handles.push({
+      destroy: () => {
+        sectionDisposed = true;
+        loadSeq += 1;
+      },
+    });
+
+    // API Connection Profile
+    const connField = createFieldContainer("API Connection Profile");
+    options.body.append(connField.wrap);
+    this.handles.push(
+      mountSearchablePicker(connField.slot, {
+        options: options.connectionOptions,
+        value: currentConnectionId ?? "",
+        searchThreshold: 8,
+        ariaLabel: `${options.labelPrefix} API Connection Profile`,
+        onOpenChange: (open) => this.handlePickerOpenChange(open),
+        onChange: (val) => {
+          const nextConnectionId = val || null;
+          currentConnectionId = nextConnectionId;
+          options.onChangeConnectionId(nextConnectionId);
+          loadedModels = [];
+          modelsLoaded = false;
+          modelsLoading = false;
+          loadSeq += 1;
+          const nextPlaceholder = getPlaceholder();
+          modelPicker?.update({
+            loading: false,
+            placeholder: nextPlaceholder,
+            options: buildModelPickerOptions(nextPlaceholder, []),
+          });
+          if (isExpanded || modelPicker?.isOpen()) {
+            void fetchModels();
+          }
+        },
+      }),
+    );
+
+    // Model (blank = use selected connection's current model)
+    const modelField = createFieldContainer("Model (blank = connection profile model)");
+    options.body.append(modelField.wrap);
+    const initialPlaceholder = getPlaceholder();
+    modelPicker = mountSearchablePicker(modelField.slot, {
+      options: buildModelPickerOptions(initialPlaceholder, []),
+      value: options.model ?? "",
+      placeholder: initialPlaceholder,
+      forceSearch: true,
+      allowCustomValue: true,
+      showRefresh: true,
+      refreshTitle: "Refresh models",
+      ariaLabel: `${options.labelPrefix} Model`,
+      onOpen: () => {
+        if (!modelsLoaded && !modelsLoading) {
+          void fetchModels();
+        }
+      },
+      onOpenChange: (open) => this.handlePickerOpenChange(open),
+      onRefresh: () => {
+        void fetchModels({ forceRefresh: true });
+      },
+      onChange: (val) => {
+        options.onChangeModel(val.trim() || null);
+      },
+    });
+    this.handles.push(modelPicker);
+
+    // Preset
+    const presetField = createFieldContainer("Preset");
+    options.body.append(presetField.wrap);
+    this.handles.push(
+      mountSearchablePicker(presetField.slot, {
+        options: options.presetOptions,
+        value: options.presetId ?? "",
+        searchThreshold: 8,
+        ariaLabel: `${options.labelPrefix} Preset`,
+        onOpenChange: (open) => this.handlePickerOpenChange(open),
+        onChange: (val) => options.onChangePresetId(val || null),
+      }),
+    );
+
+    if (isExpanded) {
+      void fetchModels();
+    }
+
+    return {
+      onSectionExpandedChanged: (expanded: boolean) => {
+        isExpanded = expanded;
+        if (expanded && !modelsLoaded && !modelsLoading) {
+          void fetchModels();
+        }
+      },
+    };
+  }
+
   private renderActionSection(
     parent: HTMLElement,
     settings: GuidedGenerationsSettings,
     actionId: GuidedActionId,
     connections: readonly ConnectionOptionSummary[],
-    connectionOptions: SpindleSelectOption[],
-    presetOptions: SpindleSelectOption[],
+    connectionOptions: SearchablePickerOption[],
+    presetOptions: SearchablePickerOption[],
     roleOptions: SpindleSelectOption[],
   ): void {
     const meta = ACTION_METADATA[actionId];
     const cfg = settings.actions[actionId];
-    let currentConnectionId: string | null = cfg.connectionId;
-    let modelConnectionBound = this.expandedSections.has(actionId);
-    let modelHandle: SpindleModelComboboxHandle | null = null;
+    let pickerSync: { onSectionExpandedChanged: (expanded: boolean) => void } | null = null;
 
     const card = this.createCollapsibleCard(
       parent,
@@ -1445,12 +1637,7 @@ export class SettingsDrawerController {
       cfg.enabled ? "Visible" : "Hidden",
       !cfg.enabled,
       (expanded) => {
-        if (expanded && !modelConnectionBound) {
-          modelConnectionBound = true;
-          modelHandle?.update({
-            connection: buildModelConnectionRef(currentConnectionId),
-          });
-        }
+        pickerSync?.onSectionExpandedChanged(expanded);
       },
     );
     const body = card.body;
@@ -1519,71 +1706,20 @@ export class SettingsDrawerController {
       }).row,
     );
 
-    const activeConnectionId = getActiveConnectionId(this.ctx);
-
-    // API Connection Profile select
-    const connField = createFieldContainer("API Connection Profile");
-    body.append(connField.wrap);
-    this.handles.push(
-      this.ctx.components.mountSelect(connField.slot, {
-        options: connectionOptions,
-        value: cfg.connectionId ?? "",
-        ariaLabel: `${meta.label} API Connection Profile`,
-        onChange: (val) => {
-          const nextConnectionId = val || null;
-          currentConnectionId = nextConnectionId;
-          savePatch({ connectionId: nextConnectionId });
-          modelHandle?.update(
-            modelConnectionBound
-              ? {
-                  connection: buildModelConnectionRef(nextConnectionId),
-                  placeholder: buildModelPlaceholder(nextConnectionId, connections, activeConnectionId),
-                }
-              : {
-                  placeholder: buildModelPlaceholder(nextConnectionId, connections, activeConnectionId),
-                },
-          );
-        },
-      }),
-    );
-
-    // Per-action Model select/input (blank = use selected connection's current model)
-    const modelFieldId = `gg-${actionId}-model`;
-    const modelField = createFieldContainer(
-      "Model (blank = connection profile model)",
-      modelFieldId,
-    );
-    body.append(modelField.wrap);
-    if (typeof this.ctx.components.mountModelCombobox === "function") {
-      modelHandle = this.ctx.components.mountModelCombobox(modelField.slot, {
-        value: cfg.model ?? "",
-        connection: modelConnectionBound
-          ? buildModelConnectionRef(currentConnectionId)
-          : undefined,
-        appearance: "standard",
-        autoRefreshOnFocus: true,
-        placeholder: buildModelPlaceholder(currentConnectionId, connections, activeConnectionId),
-        onChange: (value) => {
-          this.scheduleDebouncedSave(`${actionId}:model`, () => {
-            savePatch({ model: value.trim() || null });
-          });
-        },
-      });
-      this.attachSlotInputAttributes(modelField.slot, modelFieldId, `${meta.label} Model`);
-      this.handles.push(modelHandle);
-    }
-
-    // Preset select
-    const presetField = createFieldContainer("Preset");
-    body.append(presetField.wrap);
-    this.handles.push(
-      this.ctx.components.mountSelect(presetField.slot, {
-        options: presetOptions,
-        value: cfg.presetId ?? "",
-        ariaLabel: `${meta.label} Preset`,
-        onChange: (val) => savePatch({ presetId: val || null }),
-      }),
-    );
+    pickerSync = this.mountProfileModelPresetPickers({
+      body,
+      sectionId: actionId,
+      labelPrefix: meta.label,
+      connectionId: cfg.connectionId,
+      model: cfg.model,
+      presetId: cfg.presetId,
+      connections,
+      connectionOptions,
+      presetOptions,
+      onChangeConnectionId: (connectionId) => savePatch({ connectionId }),
+      onChangeModel: (model) => savePatch({ model }),
+      onChangePresetId: (presetId) => savePatch({ presetId }),
+    });
 
     // Guidance injection role
     const roleField = createFieldContainer("Guidance Injection Role");
@@ -1676,14 +1812,12 @@ export class SettingsDrawerController {
     parent: HTMLElement,
     settings: GuidedGenerationsSettings,
     connections: readonly ConnectionOptionSummary[],
-    connectionOptions: SpindleSelectOption[],
-    presetOptions: SpindleSelectOption[],
+    connectionOptions: SearchablePickerOption[],
+    presetOptions: SearchablePickerOption[],
   ): void {
     const cfg = normalizeGuidedSceneConfig(settings.guidedScene);
     const sectionId = "guided_scene";
-    let currentConnectionId: string | null = cfg.connectionId;
-    let modelConnectionBound = this.expandedSections.has(sectionId);
-    let modelHandle: SpindleModelComboboxHandle | null = null;
+    let pickerSync: { onSectionExpandedChanged: (expanded: boolean) => void } | null = null;
 
     const card = this.createCollapsibleCard(
       parent,
@@ -1692,12 +1826,7 @@ export class SettingsDrawerController {
       cfg.enabled ? "Visible" : "Hidden",
       !cfg.enabled,
       (expanded) => {
-        if (expanded && !modelConnectionBound) {
-          modelConnectionBound = true;
-          modelHandle?.update({
-            connection: buildModelConnectionRef(currentConnectionId),
-          });
-        }
+        pickerSync?.onSectionExpandedChanged(expanded);
       },
     );
     const body = card.body;
@@ -1751,87 +1880,20 @@ export class SettingsDrawerController {
       }).row,
     );
 
-    const activeConnectionId = getActiveConnectionId(this.ctx);
-
-    // API Connection Profile
-    const connField = createFieldContainer("API Connection Profile");
-    body.append(connField.wrap);
-    this.handles.push(
-      this.ctx.components.mountSelect(connField.slot, {
-        options: connectionOptions,
-        value: cfg.connectionId ?? "",
-        ariaLabel: "Guided Scene API Connection Profile",
-        onChange: (val) => {
-          const nextConnectionId = val || null;
-          currentConnectionId = nextConnectionId;
-          saveScenePatch({ connectionId: nextConnectionId });
-          modelHandle?.update(
-            modelConnectionBound
-              ? {
-                  connection: buildModelConnectionRef(nextConnectionId),
-                  placeholder: buildModelPlaceholder(
-                    nextConnectionId,
-                    connections,
-                    activeConnectionId,
-                  ),
-                }
-              : {
-                  placeholder: buildModelPlaceholder(
-                    nextConnectionId,
-                    connections,
-                    activeConnectionId,
-                  ),
-                },
-          );
-        },
-      }),
-    );
-
-    // Model combobox
-    const modelFieldId = "gg-guided_scene-model";
-    const modelField = createFieldContainer(
-      "Model (blank = connection profile model)",
-      modelFieldId,
-    );
-    body.append(modelField.wrap);
-    if (typeof this.ctx.components.mountModelCombobox === "function") {
-      modelHandle = this.ctx.components.mountModelCombobox(modelField.slot, {
-        value: cfg.model ?? "",
-        connection: modelConnectionBound
-          ? buildModelConnectionRef(currentConnectionId)
-          : undefined,
-        appearance: "standard",
-        autoRefreshOnFocus: true,
-        placeholder: buildModelPlaceholder(
-          currentConnectionId,
-          connections,
-          activeConnectionId,
-        ),
-        onChange: (value) => {
-          this.scheduleDebouncedSave("guided_scene:model", () => {
-            saveScenePatch({ model: value.trim() || null });
-          });
-        },
-      });
-      this.attachSlotInputAttributes(
-        modelField.slot,
-        modelFieldId,
-        "Guided Scene Model",
-      );
-      this.handles.push(modelHandle);
-    }
-
-    // Preset
-    const presetField = createFieldContainer("Preset");
-    body.append(presetField.wrap);
-    this.handles.push(
-      this.ctx.components.mountSelect(presetField.slot, {
-        options: presetOptions,
-        value: cfg.presetId ?? "",
-        ariaLabel: "Guided Scene Preset",
-        onChange: (val) => saveScenePatch({ presetId: val || null }),
-      }),
-    );
+    pickerSync = this.mountProfileModelPresetPickers({
+      body,
+      sectionId,
+      labelPrefix: "Guided Scene",
+      connectionId: cfg.connectionId,
+      model: cfg.model,
+      presetId: cfg.presetId,
+      connections,
+      connectionOptions,
+      presetOptions,
+      onChangeConnectionId: (connectionId) => saveScenePatch({ connectionId }),
+      onChangeModel: (model) => saveScenePatch({ model }),
+      onChangePresetId: (presetId) => saveScenePatch({ presetId }),
+    });
 
     // Rewrite Context Mode & conditional Last N turns
     const initialContextMode = normalizeSceneContextMode(cfg.contextMode);
@@ -2526,6 +2588,7 @@ export class SettingsDrawerController {
       handle.destroy();
     }
     this.handles = [];
+    this.openPickerCount = 0;
   }
 
   destroy(): void {
@@ -2535,6 +2598,10 @@ export class SettingsDrawerController {
     this.pendingFocusRestore = null;
     this.pendingGeneralFocusRestore = null;
     this.pointerActiveInDrawer = false;
+    if (this.mobileFocusGuardCleanup) {
+      this.mobileFocusGuardCleanup();
+      this.mobileFocusGuardCleanup = null;
+    }
     if (this.pointerFallbackTimer !== null) {
       clearTimeout(this.pointerFallbackTimer);
       this.pointerFallbackTimer = null;
@@ -2674,10 +2741,6 @@ function getActiveConnectionId(ctx: SpindleFrontendContext): string | null {
   return conns?.getActive?.()?.activeProfileId ?? null;
 }
 
-function buildModelConnectionRef(connectionId: string | null): SpindleConnectionRef {
-  return connectionId ? { kind: "llm", id: connectionId } : { kind: "llm" };
-}
-
 function buildModelPlaceholder(
   configuredConnectionId: string | null,
   connections: readonly ConnectionOptionSummary[],
@@ -2692,6 +2755,24 @@ function buildModelPlaceholder(
   return currentModel
     ? `Use connection model (${currentModel})`
     : "Leave blank for connection model";
+}
+
+function buildModelPickerOptions(
+  placeholder: string,
+  models: readonly ConnectionModelOption[],
+): SearchablePickerOption[] {
+  return [
+    {
+      value: "",
+      label: placeholder,
+      sublabel: "Blank = connection profile model",
+    },
+    ...models.map((m) => ({
+      value: m.id,
+      label: m.label || m.id,
+      ...(m.label && m.label !== m.id ? { sublabel: m.id } : {}),
+    })),
+  ];
 }
 
 let fieldLabelSeq = 0;

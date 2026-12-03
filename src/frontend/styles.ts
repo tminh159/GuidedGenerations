@@ -148,7 +148,9 @@ export const GUIDED_GENERATIONS_CSS = `
   font-family: var(--lumiverse-font-family, inherit);
   font-size: 12px;
   line-height: 1.4;
-  overflow: visible;
+  overflow: hidden;
+  overflow: clip;
+  overscroll-behavior: contain;
 }
 
 .gg-drawer-root :focus-visible {
@@ -163,34 +165,39 @@ export const GUIDED_GENERATIONS_CSS = `
 /* Thin Custom Scrollbars (5px Media Localizer style) */
 .gg-drawer-body,
 .gg-recovery-list,
-.gg-scene-preview-ta {
+.gg-scene-preview-ta,
+.gg-picker-list {
   scrollbar-width: thin;
   scrollbar-color: var(--lumiverse-primary-020, rgba(147, 112, 219, 0.22)) transparent;
 }
 
 .gg-drawer-body::-webkit-scrollbar,
 .gg-recovery-list::-webkit-scrollbar,
-.gg-scene-preview-ta::-webkit-scrollbar {
+.gg-scene-preview-ta::-webkit-scrollbar,
+.gg-picker-list::-webkit-scrollbar {
   width: 5px;
   height: 5px;
 }
 
 .gg-drawer-body::-webkit-scrollbar-track,
 .gg-recovery-list::-webkit-scrollbar-track,
-.gg-scene-preview-ta::-webkit-scrollbar-track {
+.gg-scene-preview-ta::-webkit-scrollbar-track,
+.gg-picker-list::-webkit-scrollbar-track {
   background: transparent;
 }
 
 .gg-drawer-body::-webkit-scrollbar-thumb,
 .gg-recovery-list::-webkit-scrollbar-thumb,
-.gg-scene-preview-ta::-webkit-scrollbar-thumb {
+.gg-scene-preview-ta::-webkit-scrollbar-thumb,
+.gg-picker-list::-webkit-scrollbar-thumb {
   background: var(--lumiverse-primary-020, rgba(147, 112, 219, 0.22));
   border-radius: 999px;
 }
 
 .gg-drawer-body::-webkit-scrollbar-thumb:hover,
 .gg-recovery-list::-webkit-scrollbar-thumb:hover,
-.gg-scene-preview-ta::-webkit-scrollbar-thumb:hover {
+.gg-scene-preview-ta::-webkit-scrollbar-thumb:hover,
+.gg-picker-list::-webkit-scrollbar-thumb:hover {
   background: var(--lumiverse-primary-050, rgba(147, 112, 219, 0.5));
 }
 
@@ -348,7 +355,12 @@ export const GUIDED_GENERATIONS_CSS = `
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-top: 12px;
+  scroll-padding-bottom: calc(18px + var(--gg-keyboard-inset-bottom, 0px));
   padding: 8px 10px 14px;
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px) + var(--gg-keyboard-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1054,6 +1066,7 @@ export const GUIDED_GENERATIONS_CSS = `
   gap: 8px;
   height: 100%;
   min-height: min(560px, calc(70vh - 120px));
+  min-height: min(560px, calc(70dvh - 120px - var(--gg-keyboard-inset-bottom, 0px)));
   color: var(--lumiverse-text, var(--text-primary, currentColor));
   font-family: var(--lumiverse-font-family, inherit);
   font-size: 12px;
@@ -1070,6 +1083,7 @@ export const GUIDED_GENERATIONS_CSS = `
   width: 100%;
   flex: 1 1 auto;
   min-height: min(460px, calc(70vh - 200px));
+  min-height: min(460px, calc(70dvh - 200px - var(--gg-keyboard-inset-bottom, 0px)));
   box-sizing: border-box;
   resize: vertical;
   padding: 10px 12px;
@@ -1087,9 +1101,11 @@ export const GUIDED_GENERATIONS_CSS = `
 @media (max-width: 640px), (max-height: 600px) {
   .gg-expanded-editor {
     min-height: min(340px, 55vh);
+    min-height: min(340px, calc(55dvh - var(--gg-keyboard-inset-bottom, 0px)));
   }
   .gg-expanded-editor-ta {
     min-height: min(240px, 40vh);
+    min-height: min(240px, calc(40dvh - var(--gg-keyboard-inset-bottom, 0px)));
   }
 }
 
@@ -1150,6 +1166,7 @@ export const GUIDED_GENERATIONS_CSS = `
   flex-direction: column;
   width: min(860px, calc(100vw - 32px));
   max-height: min(720px, calc(100vh - 32px));
+  max-height: min(720px, calc(100dvh - 32px - var(--gg-keyboard-inset-bottom, 0px)));
   border-radius: 10px;
   border: 1px solid var(--lumiverse-border, rgba(147, 112, 219, 0.26));
   background: var(--lumiverse-bg-deep, var(--bg-secondary, #18181f));
@@ -1798,6 +1815,273 @@ export const GUIDED_GENERATIONS_CSS = `
   }
 }
 
+/* Searchable Picker (mobile-safe button combobox + portaled popover) */
+.gg-picker-wrap {
+  width: 100%;
+  min-width: 0;
+}
+
+.gg-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.gg-picker-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--lumiverse-border, rgba(147, 112, 219, 0.2));
+  background: var(--lumiverse-input-bg, var(--lumiverse-fill-subtle, rgba(0, 0, 0, 0.14)));
+  color: var(--lumiverse-text, var(--text-primary, #e5e7eb));
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    border-color var(--lumiverse-transition-fast, 150ms ease),
+    background var(--lumiverse-transition-fast, 150ms ease),
+    box-shadow var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.gg-picker-trigger:hover:not(:disabled) {
+  border-color: var(--lumiverse-border-hover, rgba(147, 112, 219, 0.36));
+  background: var(--lumiverse-fill, rgba(255, 255, 255, 0.05));
+}
+
+.gg-picker-trigger[aria-expanded="true"] {
+  border-color: var(--lumiverse-primary, rgba(147, 112, 219, 0.65));
+  box-shadow: 0 0 0 2px var(--lumiverse-primary-015, rgba(147, 112, 219, 0.16));
+}
+
+.gg-picker-trigger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gg-picker-trigger-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gg-picker-trigger-placeholder {
+  color: var(--lumiverse-text-muted, var(--lumiverse-text-dim, rgba(156, 163, 175, 0.68)));
+}
+
+.gg-picker-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--lumiverse-text-muted, var(--lumiverse-text-dim, rgba(229, 231, 235, 0.65)));
+  transition: transform var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.gg-picker-trigger[aria-expanded="true"] .gg-picker-chevron {
+  transform: rotate(180deg);
+  color: var(--lumiverse-primary, #a78bfa);
+}
+
+.gg-picker-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--lumiverse-border, rgba(147, 112, 219, 0.2));
+  background: var(--lumiverse-fill-subtle, rgba(255, 255, 255, 0.04));
+  color: var(--lumiverse-text-muted, var(--lumiverse-text-dim, rgba(229, 231, 235, 0.72)));
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background var(--lumiverse-transition-fast, 150ms ease),
+    border-color var(--lumiverse-transition-fast, 150ms ease),
+    color var(--lumiverse-transition-fast, 150ms ease);
+}
+
+.gg-picker-refresh-btn:hover:not(:disabled) {
+  background: var(--lumiverse-fill, rgba(255, 255, 255, 0.08));
+  border-color: var(--lumiverse-border-hover, rgba(147, 112, 219, 0.36));
+  color: var(--lumiverse-text, #e5e7eb);
+}
+
+.gg-picker-refresh-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gg-picker-refresh-btn.is-loading svg {
+  animation: gg-spin 0.8s linear infinite;
+}
+
+.gg-picker-popover {
+  position: fixed;
+  z-index: 12500;
+  display: flex;
+  flex-direction: column;
+  min-width: 200px;
+  max-width: calc((100vw - 16px) / var(--lumiverse-ui-scale, 1));
+  border-radius: var(--lcs-radius-md, 8px);
+  border: 1px solid var(--lumiverse-border, rgba(147, 112, 219, 0.26));
+  background: var(--lumiverse-bg-deep, var(--lumiverse-bg, var(--bg-secondary, #18181f)));
+  color: var(--lumiverse-text, var(--text-primary, #e5e7eb));
+  box-shadow: var(
+    --lumiverse-shadow-lg,
+    0 12px 32px rgba(0, 0, 0, 0.5),
+    0 2px 8px rgba(0, 0, 0, 0.28)
+  );
+  overflow: hidden;
+  box-sizing: border-box;
+  font-family: var(--lumiverse-font-family, inherit);
+  font-size: 12px;
+}
+
+.gg-picker-search-row {
+  padding: 6px;
+  border-bottom: 1px solid var(--lumiverse-border, rgba(147, 112, 219, 0.16));
+  background: var(--lumiverse-bg, var(--lumiverse-bg-deep, rgba(0, 0, 0, 0.14)));
+  flex-shrink: 0;
+}
+
+.gg-picker-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--lumiverse-border, rgba(147, 112, 219, 0.2));
+  background: var(--lumiverse-bg-deep, var(--lumiverse-fill-subtle, rgba(0, 0, 0, 0.18)));
+  color: var(--lumiverse-text, var(--text-primary, #e5e7eb));
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  appearance: none;
+  -webkit-appearance: none;
+  transition:
+    border-color var(--lumiverse-transition-fast, 150ms ease),
+    box-shadow var(--lumiverse-transition-fast, 150ms ease);
+}
+
+@media (pointer: coarse) {
+  .gg-picker-search-input {
+    font-size: 16px;
+  }
+}
+
+.gg-picker-search-input::placeholder {
+  color: var(--lumiverse-text-muted, var(--lumiverse-text-dim, rgba(156, 163, 175, 0.65)));
+}
+
+.gg-picker-search-input:focus {
+  outline: none;
+  border-color: var(--lumiverse-primary, rgba(147, 112, 219, 0.65));
+  box-shadow: 0 0 0 2px var(--lumiverse-primary-015, rgba(147, 112, 219, 0.16));
+}
+
+.gg-picker-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  outline: none;
+}
+
+.gg-picker-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--lumiverse-text, var(--text-primary, #e5e7eb));
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  transition:
+    background var(--lumiverse-transition-fast, 120ms ease),
+    border-color var(--lumiverse-transition-fast, 120ms ease);
+}
+
+.gg-picker-option:hover:not(.is-disabled),
+.gg-picker-option.is-active:not(.is-disabled) {
+  background: var(--lumiverse-fill, rgba(255, 255, 255, 0.08));
+}
+
+.gg-picker-option.is-selected {
+  background: var(--lumiverse-primary-015, rgba(147, 112, 219, 0.16));
+  border-color: var(--lumiverse-primary-050, rgba(147, 112, 219, 0.38));
+}
+
+.gg-picker-option.is-active.is-selected {
+  background: var(--lumiverse-primary-020, rgba(147, 112, 219, 0.24));
+  border-color: var(--lumiverse-primary-050, rgba(147, 112, 219, 0.55));
+}
+
+.gg-picker-option:focus-visible {
+  outline: 1.5px solid var(--lumiverse-primary, #a78bfa);
+  outline-offset: -1.5px;
+}
+
+.gg-picker-option.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gg-picker-option-label {
+  width: 100%;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.gg-picker-option.is-custom .gg-picker-option-label {
+  color: var(--lumiverse-primary-text, var(--lumiverse-primary, #c4b5fd));
+}
+
+.gg-picker-option-sublabel {
+  width: 100%;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--lumiverse-text-muted, var(--lumiverse-text-dim, rgba(229, 231, 235, 0.62)));
+  overflow-wrap: anywhere;
+}
+
+.gg-picker-empty {
+  padding: 10px 10px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-align: center;
+  color: var(--lumiverse-text-muted, var(--lumiverse-text-dim, rgba(229, 231, 235, 0.62)));
+}
+
 @media (prefers-reduced-motion: reduce) {
   .gg-btn,
   .gg-chat-head,
@@ -1807,6 +2091,12 @@ export const GUIDED_GENERATIONS_CSS = `
   .gg-dropup-item,
   .gg-drawer-nav-btn,
   .gg-subnav-btn,
+  .gg-picker-trigger,
+  .gg-picker-chevron,
+  .gg-picker-refresh-btn,
+  .gg-picker-refresh-btn.is-loading svg,
+  .gg-picker-search-input,
+  .gg-picker-option,
   .gg-spinner {
     animation: none !important;
     transition: none !important;

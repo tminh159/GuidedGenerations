@@ -13,9 +13,12 @@ import {
 import type {
   ArmSceneInput,
   BackendPushEvent,
+  ConnectionModelOption,
   DropSceneNowInput,
   ExtensionBootstrapView,
   GuidedSceneDraftBaseInput,
+  ListConnectionModelsInput,
+  ListConnectionModelsResult,
   PreviewSceneDraftInput,
   RegenerateContinueInput,
   RpcReplyEnvelope,
@@ -57,6 +60,15 @@ function parseRegenerateContinueInput(raw: unknown): RegenerateContinueInput {
   const record = isRecord(raw) ? raw : {};
   return {
     chatId: typeof record.chatId === "string" ? record.chatId : null,
+    activeConnectionId:
+      typeof record.activeConnectionId === "string" ? record.activeConnectionId : null,
+  };
+}
+
+function parseListConnectionModelsInput(raw: unknown): ListConnectionModelsInput {
+  const record = isRecord(raw) ? raw : {};
+  return {
+    connectionId: typeof record.connectionId === "string" ? record.connectionId : null,
     activeConnectionId:
       typeof record.activeConnectionId === "string" ? record.activeConnectionId : null,
   };
@@ -435,6 +447,53 @@ export function registerBackend(api: SpindleAPI) {
         }
         case "close_drawer": {
           reply(await sceneManager.closeDrawer(userId));
+          return;
+        }
+        case "list_connection_models": {
+          const getModels = api.connections?.getModels;
+          if (typeof getModels !== "function") {
+            const result: ListConnectionModelsResult = { models: [], supported: false };
+            reply(result);
+            return;
+          }
+          if (api.permissions?.has && !api.permissions.has("generation")) {
+            throw new Error("Missing required 'generation' permission for Guided Generations.");
+          }
+
+          const parsed = parseListConnectionModelsInput(req.input);
+          let targetId =
+            parsed.connectionId?.trim() || parsed.activeConnectionId?.trim() || null;
+
+          if (!targetId && typeof api.connections?.list === "function") {
+            const connections = await api.connections.list(userId);
+            const chosen = connections.find((c) => c.is_default) ?? connections[0];
+            targetId = chosen?.id?.trim() || null;
+          }
+
+          if (!targetId) {
+            const result: ListConnectionModelsResult = { models: [], supported: true };
+            reply(result);
+            return;
+          }
+
+          const rawModels = await getModels.call(api.connections, targetId, userId);
+          const seen = new Set<string>();
+          const models: ConnectionModelOption[] = [];
+          if (Array.isArray(rawModels)) {
+            for (const entry of rawModels) {
+              const id = typeof entry?.id === "string" ? entry.id.trim() : "";
+              if (!id || seen.has(id)) continue;
+              seen.add(id);
+              const label = typeof entry?.label === "string" ? entry.label.trim() : "";
+              models.push({
+                id,
+                ...(label ? { label } : {}),
+              });
+            }
+          }
+
+          const result: ListConnectionModelsResult = { models, supported: true };
+          reply(result);
           return;
         }
         default:
